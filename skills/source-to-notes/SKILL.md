@@ -11,7 +11,7 @@ One skill for every source. Each source type has its own route; all routes share
 
 - Destination: the folder the request names; else `$NOTES_ROOT`; else the machine default from the owner's global instructions (their destination table, matched by source type); else ask. `<course>` is the folder name under the area; a new course gets a new folder. Lessons are numbered in the owner's order; ask when the order is unclear.
 - Scratch: `/tmp/source-to-notes-<course>/` (raw, srt, wav, chunks, plans, reports). Retired and duplicate material goes to one holding folder outside the notes area: `--hold DIR` or `$NOTES_HOLD` (see `references/vault.md`). The study sources page: the owner names it; if not named, ask before the batch ends.
-- Platform: macOS on Apple Silicon (mlx_whisper, Vision OCR, textutil). Tools: `yt-dlp`, `mlx_whisper` (found by `asr.py` itself), `ffmpeg`, `pdftotext`, `pdftoppm`, `swiftc`. The "cheap model" is a small fast model (Haiku class) as a subagent at its highest effort.
+- Platform: macOS on Apple Silicon (mlx_whisper, Vision OCR, textutil). Tools: `yt-dlp`, `mlx_whisper` (found by `asr.py` itself), `ffmpeg`, `pdftotext`, `pdftoppm`, `swiftc`. `asr.py` exits 2 and prints the install command when `ffmpeg` or `mlx_whisper` is missing: tell the owner and ask before installing; the first run downloads the model (about 1.5 GB). The "cheap model" is a small fast model (Haiku class) as a subagent at its highest effort.
 - Every script: `python3 -I <skill>/bin/NAME.py ...`. Signatures are in each script's docstring header (`sed -n 1,15p`) and below.
 
 ## Routes

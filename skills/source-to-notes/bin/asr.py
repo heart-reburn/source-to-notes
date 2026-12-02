@@ -75,6 +75,15 @@ def main():
     ap.add_argument("--clip")
     ap.add_argument("--language", default="zh", help="source language code, e.g. zh or en")
     a = ap.parse_args()
+    missing = []
+    if not shutil.which("ffmpeg"):
+        missing.append("ffmpeg: brew install ffmpeg")
+    w = find_whisper(a.whisper)
+    if not (shutil.which(w) or Path(w).exists()):
+        missing.append("mlx_whisper: uv tool install mlx-whisper  (or pipx install mlx-whisper; Apple Silicon only)")
+    if missing:
+        print("missing tools, install after asking the owner:\n  " + "\n  ".join(missing), file=sys.stderr)
+        return 2
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     scratch = Path(a.scratch) if a.scratch else Path(tempfile.mkdtemp(prefix="asr-"))
     scratch.mkdir(parents=True, exist_ok=True)
