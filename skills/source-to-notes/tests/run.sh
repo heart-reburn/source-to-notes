@@ -1,5 +1,7 @@
 #!/bin/zsh
-# Runs every gate test. Exit 0 only when all pass. Usage: tests/run.sh
+# Runs every gate test. Exit 0 only when all pass. Usage: tests/run.sh (under bash or sh it re-runs itself in zsh)
+[ -n "${ZSH_VERSION:-}" ] || { command -v zsh >/dev/null 2>&1 && exec zsh "$0" "$@"; echo "tests/run.sh needs zsh" >&2; exit 2; }
+for t in ffmpeg ffprobe swiftc textutil pdftotext sips; do command -v $t >/dev/null 2>&1 || { echo "tests need $t on PATH" >&2; exit 2; }; done
 set -u
 setopt sh_word_split
 HERE="${0:A:h}"
@@ -8,6 +10,9 @@ FX="$HERE/fixtures"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 PY="python3 -I"
+PYBIN="$(command -v python3)"
+mkdir -p "$T/nobin"   # empty PATH for the missing-tool tests
+NOTOOLS="env PATH=$T/nobin $PYBIN -I"
 fails=0; passes=0
 ok()   { passes=$((passes+1)); echo "ok   $1"; }
 bad()  { fails=$((fails+1));   echo "FAIL $1"; }
@@ -34,10 +39,12 @@ ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=500:duration=2" "$T/media/
 cp "$T/media/x.wav" "$T/media/x (1).wav"
 cat > "$T/fakewhisper" <<'EOS'
 #!/bin/sh
-# fake mlx_whisper: writes a tiny srt to --output-dir/--output-name.srt and counts calls
+# fake mlx_whisper: writes a tiny srt to --output-dir/--output-name.srt, counts calls, logs arguments
+all="$*"
 while [ $# -gt 0 ]; do case "$1" in --output-dir) d="$2";; --output-name) n="$2";; esac; shift; done
 printf '1\n00:00:00,000 --> 00:00:02,000\n你好世界\n\n' > "$d/$n.srt"
 echo x >> "$d/calls"
+echo "$all" >> "$d/args"
 EOS
 chmod +x "$T/fakewhisper"
 $PY "$BIN/fetch.py" inventory "$T/media" --out "$T/inv2.json" >/dev/null
@@ -49,12 +56,42 @@ has "asr is resumable" "skip (already done): x"
 [[ "$(wc -l < "$T/scr/calls")" -eq 2 ]] && ok "resume made no new whisper calls" || bad "resume re-ran whisper"
 rm "$T/asr-out/y.srt"
 expect "verify fails after a transcript goes missing" 1 -- $PY "$BIN/fetch.py" verify "$T/inv2.json" "$T/asr-out"
+$PY "$BIN/asr.py" "$T/media/x.wav" --out "$T/asr-clip" --scratch "$T/scr" --whisper "$T/fakewhisper" --clip 0:1 --language en >/dev/null 2>&1
+expect "asr --clip writes a clip transcript" 0 -- test -s "$T/asr-clip/x.clip-0-1.srt"
+tail -1 "$T/scr/args" | grep -q -- "--language en" && ok "asr passes --language to whisper" || bad "asr --language"
+expect "asr exits 2 when whisper is missing" 2 -- $PY "$BIN/asr.py" "$T/media/x.wav" --out "$T/asr-x" --scratch "$T/scr" --whisper "$T/no-such-whisper"
+expect "asr exits 2 without a scratch folder" 2 -- env -u NOTES_SCRATCH $PY "$BIN/asr.py" "$T/media/x.wav" --out "$T/asr-ns" --whisper "$T/fakewhisper"
+has "asr names the scratch setting" "NOTES_SCRATCH"
+expect "asr takes scratch from NOTES_SCRATCH" 0 -- env NOTES_SCRATCH="$T/scr-env" $PY "$BIN/asr.py" "$T/media/y.wav" --out "$T/asr-env" --whisper "$T/fakewhisper"
+! grep -nE "tempfile|mkdtemp|/tmp" "$BIN"/*.py "$HERE/../SKILL.md" "$HERE"/../references/*.md >"$T/tmpuse" && ok "no temporary scratch in the skill" || bad "temporary scratch: $(head -1 "$T/tmpuse")"
+grep -q -- "--language" <(sed -n 1,15p "$BIN/asr.py") && ok "asr docstring lists --language" || bad "asr docstring"
+# a numbered copy is a copy only when the content matches
+mkdir -p "$T/inv3" "$T/inv4"
+printf 'aaaa' > "$T/inv3/x.mp4"; printf 'bbbb' > "$T/inv3/x (1).mp4"
+printf 'aaaa' > "$T/inv4/x.mp4"; printf 'aaaa' > "$T/inv4/x (1).mp4"
+$PY "$BIN/fetch.py" inventory "$T/inv3" --out "$T/inv3.json" >"$T/out" 2>&1
+has "numbered name with different content is transcribed" "2 to transcribe, 0 copies"
+$PY "$BIN/fetch.py" inventory "$T/inv4" --out "$T/inv4.json" >"$T/out" 2>&1
+has "numbered name with the same content is a copy" "1 to transcribe, 1 copies"
+# unfinished downloads keep the gate open
+mkdir -p "$T/inv-done"
+for f in a c d; do printf '1\n00:00:00,000 --> 00:00:01,000\n字\n' > "$T/inv-done/$f.srt"; echo 字 > "$T/inv-done/$f.txt"; done
+expect "verify fails while a download is unfinished" 1 -- $PY "$BIN/fetch.py" verify "$T/inv.json" "$T/inv-done"
+has "unfinished download is named" "b.mp4"
+expect "verify passes unfinished downloads only with --allow-unfinished" 0 -- $PY "$BIN/fetch.py" verify "$T/inv.json" "$T/inv-done" --allow-unfinished
+expect "fetch audio exits 2 without yt-dlp" 2 -- $NOTOOLS "$BIN/fetch.py" audio "https://example.invalid/v" "$T/fa"
+has "fetch names the install line" "brew install yt-dlp"
 
 echo "== Raw checks clean"
 flags_are "clean srt has no flags" "" -- "$FX/check/clean.srt"
 flags_are "clean srt with media has no flags" "" -- --media "$T/tone50.wav" "$FX/check/clean.srt"
 flags_are "loop" "loop" -- "$FX/check/loop.srt"
 flags_are "stock" "stock" -- "$FX/check/stock.srt"
+flags_are "English stock line" "stock" -- "$FX/check/stock-en.srt"
+flags_are "unreadable media length is flagged, not skipped" "gap" -- --media "$FX/check/clean.srt" "$FX/check/clean.srt"
+expect "media check exits 2 without ffprobe" 2 -- $NOTOOLS "$BIN/check.py" srt --media "$T/tone50.wav" "$FX/check/clean.srt"
+has "check names the ffprobe install line" "ffprobe"
+expect "script plan exits 2 without swift" 2 -- $NOTOOLS "$BIN/check.py" srt --fix-script "$T/fixns.json" "$FX/check/script-hant.srt"
 $PY "$BIN/check.py" srt "$FX/check/thin/a.srt" "$FX/check/thin/b.srt" "$FX/check/thin/c.srt" >"$T/out" 2>&1
 [[ "$(cut -f1,2 "$T/out" | tr '\t' ' ')" == "$FX/check/thin/c.srt thin" ]] && ok "thin flags only the thin file of the batch" || { bad "thin batch"; cat "$T/out"; }
 flags_are "thin below the absolute floor" "thin" -- "$FX/check/thin-floor.srt"
@@ -95,6 +132,7 @@ echo "== Punctuation present"
 expect "punctuated body passes" 0 -- $PY "$BIN/punct.py" density "$FX/punct/dense.md"
 printf '一二三四五六七八九十' > "$T/oneline.txt"
 expect "a plain text file with no marks fails (no lines skipped)" 1 -- $PY "$BIN/punct.py" density "$T/oneline.txt"
+expect "frontmatter is not counted as body" 0 -- $PY "$BIN/punct.py" density "$FX/punct/frontmatter.md"
 printf '# 题\n副\n' > "$T/nobody.md"
 expect "a note with no body fails instead of passing silently" 1 -- $PY "$BIN/punct.py" density "$T/nobody.md"
 expect "marks only in the opening lines fail" 1 -- $PY "$BIN/punct.py" density "$FX/punct/front-only.md"
@@ -118,11 +156,24 @@ $PY -c "print(''*10)" > "$T/pua.txt"
 expect "private-use text is garbled" 4 -- $PY "$BIN/extract.py" --garbled "$T/pua.txt"
 $PY -c "print('鬱籲驫龘鑿靈'*10)" > "$T/rare.txt"
 expect "rare-character text is garbled" 4 -- $PY "$BIN/extract.py" --garbled "$T/rare.txt"
+expect "English PDF passes with --lang en" 0 -- $PY "$BIN/extract.py" "$T/docs/english.pdf" "$T/en.txt" --lang en
+expect "extract exits 2 without pdftotext" 2 -- $NOTOOLS "$BIN/extract.py" "$T/docs/clean.pdf" "$T/np.txt"
+has "extract names the install line" "brew install poppler"
+printf '<html><head><style>p{}</style><script>var x=1;</script></head><body><h1>标题</h1><p>我们今天来讲什么是主体性，这个问题很重要，大家都想知道答案。</p><p>第二段&amp;结尾。</p></body></html>' > "$T/page.html"
+expect "web page extracted" 0 -- $PY "$BIN/extract.py" "$T/page.html" "$T/page.txt"
+grep -q "^第二段&结尾。$" "$T/page.txt" && ! grep -q "var x" "$T/page.txt" && ok "web page text without scripts, entities decoded" || bad "web page text"
+cp "$T/ok.txt" "$T/plain.txt"; $PY "$BIN/extract.py" "$T/plain.txt" "$T/plain-out.txt" >/dev/null
+cmp -s "$T/ok.txt" "$T/plain-out.txt" && ok "plain text copied as is" || bad "plain text copy"
 $PY "$BIN/extract.py" "$T/docs/book.epub" "$T/book.txt" >/dev/null
 [[ "$(head -1 "$T/book.txt")" == "第一章" ]] && ok "epub follows the spine order" || bad "epub spine order"
 printf '第一段文字。\n\n第二段文字。\n' > "$T/in.txt"; textutil -convert docx "$T/in.txt" -output "$T/in.docx" 2>/dev/null
 $PY "$BIN/extract.py" "$T/in.docx" "$T/docx.txt" >/dev/null; grep -q 第二段文字 "$T/docx.txt" && ok "docx text extracted" || bad "docx extraction"
-swiftc -typecheck "$BIN/ocr.swift" >/dev/null 2>&1 && ok "ocr.swift type-checks" || bad "ocr.swift type-check"
+swiftc -O "$BIN/ocr.swift" -o "$T/OCR" >/dev/null 2>&1 && ok "ocr.swift compiles" || bad "ocr.swift compile"
+sips -s format png "$T/docs/clean.pdf" --out "$T/page.png" >/dev/null 2>&1
+echo "not an image" > "$T/broken.png"
+expect "OCR exits nonzero when an image cannot be read" 1 -- "$T/OCR" "$T/page.png" "$T/broken.png" "$T/page.png"
+has "unreadable image leaves a marker" "OCR could not read: broken.png"
+"$T/OCR" "$T/page.png" "$T/broken.png" "$T/page.png" 2>/dev/null | grep -c '^$' | grep -qx 3 && ok "one blank separator per image keeps pages aligned" || bad "OCR separators"
 
 echo "== OCR matches the source"
 expect "small OCR slips pass the ratio" 0 -- $PY "$BIN/compare.py" --mode ocr "$FX/compare/ocr-ok.txt" "$FX/compare/layer.txt"
@@ -132,10 +183,14 @@ has "digit and long differing passages are listed for review" "^differs"
 
 echo "== Line merge only removes line breaks"
 cp -R "$FX/merge" "$T/merge"
-$PY "$BIN/merge_lines.py" "$T/merge" >"$T/out" 2>&1
+expect "merge refuses a folder without --all" 2 -- $PY "$BIN/merge_lines.py" "$T/merge"
+$PY "$BIN/merge_lines.py" "$T/merge" --all >"$T/out" 2>&1
 has "dry run reports a merge" "would merge"
 cmp -s "$FX/merge/lesson/lesson.md" "$T/merge/lesson/lesson.md" && ok "dry run changes nothing" || bad "dry run wrote a file"
-$PY "$BIN/merge_lines.py" "$T/merge" --apply >/dev/null 2>&1
+cp -R "$FX/merge" "$T/merge1"
+$PY "$BIN/merge_lines.py" "$T/merge1/lesson/lesson.md" --apply >/dev/null 2>&1
+! cmp -s "$FX/merge/lesson/lesson.md" "$T/merge1/lesson/lesson.md" && cmp -s "$FX/merge/article/article.md" "$T/merge1/article/article.md" && ok "merge changes only the named note" || bad "merge touched an unnamed note"
+$PY "$BIN/merge_lines.py" "$T/merge" --all --apply >/dev/null 2>&1
 expect "text equal apart from whitespace" 0 -- $PY "$BIN/merge_lines.py" --verify "$FX/merge/lesson/lesson.md" "$T/merge/lesson/lesson.md"
 M="$T/merge/lesson/lesson.md"
 grep -q "^## 三个步骤$" "$M" && grep -q "^- 先说清楚" "$M" && grep -q "^- 再学会" "$M" && grep -q "^1\. 第一步" "$M" && grep -q "^2\. 第二步" "$M" && ok "heading and list lines kept apart" || bad "heading or list joined"
@@ -149,7 +204,13 @@ expect "verify catches changed text" 1 -- $PY "$BIN/merge_lines.py" --verify "$F
 
 echo "== De-duplication loses nothing"
 cp -R "$FX/dedupe" "$T/dd"; mkdir -p "$T/hold"
-$PY "$BIN/dedupe.py" plan "$T/dd" --hold "$T/hold" --out "$T/plan.json" >"$T/out" 2>&1
+expect "dedupe refuses a folder without --all" 2 -- $PY "$BIN/dedupe.py" plan "$T/dd" --hold "$T/hold" --out "$T/plan0.json"
+cp -R "$FX/dedupe" "$T/dd1"; mkdir -p "$T/hold1"
+$PY "$BIN/dedupe.py" plan "$T/dd1/a.md" "$T/dd1/c.md" --hold "$T/hold1" --out "$T/plan1.json" >"$T/out" 2>&1
+has "named notes: one copy to move" "2 notes, 1 planned moves"
+$PY "$BIN/dedupe.py" apply "$T/plan1.json" >/dev/null 2>&1
+[[ -f "$T/dd1/a.md" && -f "$T/dd1/sub/b.md" && ! -f "$T/dd1/c.md" ]] && ok "dedupe moves only named notes" || bad "dedupe touched an unnamed note"
+$PY "$BIN/dedupe.py" plan "$T/dd" --all --hold "$T/hold" --out "$T/plan.json" >"$T/out" 2>&1
 has "plan finds two copies to move" "2 planned moves"
 cp "$T/plan.json" "$T/plan-bad.json"
 $PY - "$T/plan-bad.json" <<'EOP'
@@ -174,6 +235,12 @@ expect "structure: an added clause fails" 1 -- $PY "$BIN/compare.py" --mode stru
 expect "structure: an unlisted word swap fails" 1 -- $PY "$BIN/compare.py" --mode structure "$S/st-swap.md" "$S/st-source.txt"
 expect "structure: a listed swap passes with --subs" 0 -- $PY "$BIN/compare.py" --mode structure --subs "$S/st-subs.json" "$S/st-swap.md" "$S/st-source.txt"
 expect "structure: a heading glued to body text fails" 1 -- $PY "$BIN/compare.py" --mode structure "$S/st-glued.md" "$S/st-source.txt"
+expect "structure: frontmatter note passes" 0 -- $PY "$BIN/compare.py" --mode structure "$S/st-frontmatter.md" "$S/st-source.txt"
+expect "book: chapter note passes against its own slice" 0 -- $PY "$BIN/compare.py" --mode structure "$S/book-ch1.md" "$S/book.txt" --source-lines 1:3
+expect "book: chapter note fails against the whole book" 1 -- $PY "$BIN/compare.py" --mode structure "$S/book-ch1.md" "$S/book.txt"
+expect "book: second chapter against its slice" 0 -- $PY "$BIN/compare.py" --mode structure "$S/book-ch2.md" "$S/book.txt" --source-lines 4:
+expect "book: whole-book note with source headings passes" 0 -- $PY "$BIN/compare.py" --mode structure "$S/book-all.md" "$S/book.txt"
+expect "book: a source heading dropped from the note fails" 1 -- $PY "$BIN/compare.py" --mode structure "$S/book-ch2.md" "$S/book.txt" --source-lines 3:
 
 echo "== Vault write"
 cp -R "$FX/vault" "$T/vault"; mkdir -p "$T/vhold"
@@ -190,6 +257,9 @@ expect "Chinese OCR label accepted" 0 -- $PY "$BIN/check.py" vault --root "$T/va
 expect "English OCR label accepted" 0 -- $PY "$BIN/check.py" vault --root "$T/vault" --new "$T/vault/course/ocr-en/ocr-en.md"
 rm -rf "$T/vault/course/ocr-zh" "$T/vault/course/ocr-en"
 mkdir -p "$T/vault/course/body-words"; cp "$FX/vault-new/body-words.md" "$T/vault/course/body-words/body-words.md"
+mkdir -p "$T/vault/course/zh-process"; printf '# 题\n课程 · 第9课\n\n## 已校对\n正文。\n' > "$T/vault/course/zh-process/zh-process.md"
+expect "Chinese process wording rejected" 1 -- $PY "$BIN/check.py" vault --root "$T/vault" --new "$T/vault/course/zh-process/zh-process.md"
+rm -rf "$T/vault/course/zh-process"
 expect "process words in the body are not scanned" 0 -- $PY "$BIN/check.py" vault --root "$T/vault" --new "$T/vault/course/body-words/body-words.md"
 rm -rf "$T/vault/course/body-words"
 rm -rf "$T/vault/course/no-title" "$T/vault/course/frontmatter" "$T/vault/course/wrong-line2" "$T/vault/course/process"
@@ -204,6 +274,25 @@ printf -- '---\nsource: x\n---\n# B\nx · 2\n\nbody\n' > "$T/fmv/c/b/b.md"
 printf -- '---\nsource: x\n---\n# N\nx · 3\n\nbody\n' > "$T/fmv/c/n/n.md"
 expect "frontmatter allowed when siblings have it" 0 -- $PY "$BIN/check.py" vault --root "$T/fmv" --new "$T/fmv/c/n/n.md"
 expect "frontmatter forced off by --frontmatter forbid" 1 -- $PY "$BIN/check.py" vault --root "$T/fmv" --new "$T/fmv/c/n/n.md" --frontmatter forbid
+mkdir -p "$T/nc/A/1" "$T/nc/B/1" "$T/nc/B/2" "$T/nc/C/1"
+printf '# A1\nA · 第1课\n\n正文。\n' > "$T/nc/A/1/1.md"
+printf '# B1\nB · 第1课\n\n正文。\n' > "$T/nc/B/1/1.md"
+printf '# B2\nA · 第2课\n\n正文。\n' > "$T/nc/B/2/2.md"
+printf '# C1\n\n正文。\n' > "$T/nc/C/1/1.md"
+expect "line 2 must copy its own course, not another" 1 -- $PY "$BIN/check.py" vault --root "$T/nc" --new "$T/nc/B/2/2.md"
+expect "first note of a new course: empty line 2 fails" 1 -- $PY "$BIN/check.py" vault --root "$T/nc" --new "$T/nc/C/1/1.md"
+printf '# C1\nC · 第1课\n\n正文。\n' > "$T/nc/C/1/1.md"
+expect "first note of a new course: '<x> · <y>' passes" 0 -- $PY "$BIN/check.py" vault --root "$T/nc" --new "$T/nc/C/1/1.md"
+grep -q -- "--frontmatter" <(sed -n 1,15p "$BIN/check.py") && ok "check docstring lists --frontmatter" || bad "check docstring"
+
+echo "== Skill text"
+SK="$HERE/../SKILL.md"
+grep -q "extract.py FILE OUT.txt --lang" "$SK" && ok "document route passes --lang" || bad "document route has no --lang"
+grep -q "learning-coach" "$SK" && grep -q "until the owner says yes" "$SK" && ok "report offers learning-coach and waits" || bad "learning-coach handoff"
+grep -qi "web page" "$SK" && ok "web pages have a route" || bad "no web page route"
+! grep -nE "[Gg]ate [0-9]" "$SK" >/dev/null && ok "no gate numbers" || bad "gate referred to by number"
+! grep -n "98%" "$HERE/../references/cleaning.md" >/dev/null && ok "no verbatim percentage" || bad "stale verbatim percentage"
+
 echo "== Portability"
 expect "dedupe plan without a holding folder exits 2" 2 -- $PY "$BIN/dedupe.py" plan "$T/dd" --out "$T/p2.json"
 ! grep -rn "/Users/" "$HERE/../SKILL.md" "$HERE/../references" "$BIN" --include='*' -I >"$T/paths" 2>&1 && ok "no personal paths shipped" || bad "personal path found: $(head -1 "$T/paths")"

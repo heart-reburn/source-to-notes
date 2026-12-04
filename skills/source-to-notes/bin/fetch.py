@@ -3,11 +3,13 @@
 
 fetch.py audio URL OUTDIR [--cookies FILE]   one link, audio only (the owner supplies each link)
 fetch.py inventory DIR --out INVENTORY.json               classify every media file
-fetch.py verify INVENTORY.json OUTDIR                     transcribed + skipped copies + unfinished = media files
+fetch.py verify INVENTORY.json OUTDIR [--allow-unfinished]
+                                          transcribed + skipped copies + unfinished = media files;
+                                          exit 1 while any download is unfinished unless --allow-unfinished
 
 Single links only; no series download. A cookie file is used only when the owner provides one.
 """
-import argparse, hashlib, json, re, subprocess, sys
+import argparse, hashlib, json, re, shutil, subprocess, sys
 from pathlib import Path
 
 MEDIA_EXT = {".mp4", ".m4a", ".mp3", ".wav", ".mkv", ".mov", ".flac", ".aac", ".webm", ".ogg"}
@@ -15,6 +17,9 @@ UNFINISHED_SUFFIX = {".downloading", ".part", ".crdownload", ".aria2", ".tmp"}
 
 
 def cmd_audio(a):
+    if not shutil.which("yt-dlp"):
+        print("missing tools, install after asking the owner:\n  yt-dlp: brew install yt-dlp", file=sys.stderr)
+        return 2
     cmd = ["yt-dlp", "-x", "--audio-format", "m4a", "--no-playlist",
            "-o", str(Path(a.outdir) / "%(title)s.%(ext)s")]
     if a.cookies:
@@ -59,9 +64,11 @@ def cmd_inventory(a):
     for p in sorted(media):
         if str(p) in done:
             continue
+        # a numbered name is a copy only when its content matches; courses reuse titles for other lessons
         m = re.match(r"^(.*?)\s*\((\d+)\)$", p.stem)
-        if m and (p.parent / (m.group(1) + p.suffix)).exists():
-            copies.append({"file": str(p), "of": str(p.parent / (m.group(1) + p.suffix)), "reason": "numbered copy"}); continue
+        orig = p.parent / (m.group(1) + p.suffix) if m else None
+        if orig and orig.exists() and orig.stat().st_size == p.stat().st_size and sha(orig) == sha(p):
+            copies.append({"file": str(p), "of": str(orig), "reason": "numbered copy"}); continue
         h = hashes.get(p)
         if h and h in seen:
             copies.append({"file": str(p), "of": str(seen[h]), "reason": "same content"}); continue
@@ -87,9 +94,9 @@ def cmd_verify(a):
     print(f"transcribed {len(done)} + skipped copies {len(inv['copies'])} + unfinished {len(inv['unfinished'])} = {total}; media files {inv['media_count']}")
     if total != inv["media_count"] or len(done) != len(inv["todo"]):
         print("OPEN: counts do not match"); return 1
-    if inv["unfinished"]:
-        print("note: unfinished downloads still need to be finished and transcribed")
-    return 0
+    for u in inv["unfinished"]:
+        print(f"OPEN: unfinished download {u['file']} ({u['reason']})")
+    return 1 if inv["unfinished"] and not a.allow_unfinished else 0
 
 
 def main():
@@ -99,6 +106,7 @@ def main():
     s.add_argument("--cookies")
     i = sub.add_parser("inventory"); i.add_argument("dir"); i.add_argument("--out", required=True)
     v = sub.add_parser("verify"); v.add_argument("inventory"); v.add_argument("outdir")
+    v.add_argument("--allow-unfinished", action="store_true")
     a = ap.parse_args()
     sys.exit({"audio": cmd_audio, "inventory": cmd_inventory, "verify": cmd_verify}[a.cmd](a))
 

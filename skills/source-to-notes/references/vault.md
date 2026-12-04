@@ -3,11 +3,11 @@
 Destinations by source type are the owner's own setting (global instructions or `$NOTES_ROOT`). Without one, ask for the folder and follow its sibling notes' header pattern.
 
 ## Layout
-`<area>/<course>/<lesson>/<lesson>.md`. Lesson PDFs sit beside the note only when they add something. No videos, no srt, no wav, no logs.
+Follow the destination's sibling notes, for example `<area>/<course>/<lesson>/<lesson>.md` for lessons; also run any extra step the owner's destination table names (index note, mirror). Lesson PDFs sit beside the note only when they add something. No videos, no srt, no wav, no logs.
 
 ## Header
 - Line 1: `# <title>`.
-- Line 2 copies the sibling pattern:
+- Line 2 copies the pattern of the other notes in the same course (`check.py vault` does not borrow another course's pattern). The first note of a new course takes one of these, passed as `--pattern` or written `<x> · <y>`:
   - lessons: `<course> · 第N课`
   - book notes: `读后感 · <year> · <book>`
   - member articles: `会员文章`

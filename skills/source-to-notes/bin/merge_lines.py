@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Repair hard line breaks inside paragraphs. Dry run unless --apply.
 
-merge_lines.py ROOT [--apply] [--skip N] [--force]
+merge_lines.py NOTE... [--apply] [--skip N] [--force]
+merge_lines.py DIR --all [--apply] ...   every .md under DIR; only when the owner asks for a whole area
 merge_lines.py --verify BEFORE AFTER    equal once all whitespace is removed, else exit 1
 
+Only the named notes are read and changed. A folder without --all exits 2.
 Only newlines are removed. Headings, list items, numbered lines, quotes and table rows are
 never joined. Files are changed only when they look hard-wrapped (unless --force), and an
 applied change is refused when the stripped text would differ.
@@ -64,7 +66,8 @@ def squash(s):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("root", nargs="?")
+    ap.add_argument("paths", nargs="*")
+    ap.add_argument("--all", action="store_true")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--skip", type=int, default=2)
     ap.add_argument("--force", action="store_true")
@@ -75,10 +78,16 @@ def main():
         if squash(b) == squash(c):
             print("identical apart from whitespace"); return 0
         print("TEXT DIFFERS"); return 1
-    if not a.root:
-        ap.error("ROOT required")
+    if not a.paths:
+        ap.error("NOTE... or DIR --all required")
+    files = []
+    for x in map(Path, a.paths):
+        if x.is_dir() and not a.all:
+            print(f"{x} is a folder: name the notes, or pass --all for every note under it", file=sys.stderr)
+            return 2
+        files += sorted(x.rglob("*.md")) if x.is_dir() else [x]
     changed = refused = 0
-    for f in sorted(Path(a.root).rglob("*.md")):
+    for f in files:
         t = f.read_text(encoding="utf-8")
         if not (a.force or eligible(t, a.skip)):
             continue

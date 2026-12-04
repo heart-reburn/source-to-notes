@@ -2,14 +2,15 @@
 """Transcribe media with mlx_whisper. One process, one file at a time, resumable.
 
 asr.py --out DIR [--inventory INV.json | MEDIA...] [--prompt TEXT] [--scratch DIR]
-       [--model NAME] [--whisper PATH] [--clip START:END]
+       [--language zh|en] [--model NAME] [--whisper PATH] [--clip START:END]
 
+The scratch folder is --scratch or $NOTES_SCRATCH; with neither, exit 2 (no temporary folder).
 Per file: ffmpeg to 16 kHz mono wav in the scratch folder, mlx_whisper, then DIR/<stem>.srt
 and DIR/<stem>.txt. A file with both outputs already present is skipped. DIR/manifest.json
 lists transcribed and failed files. --clip re-runs one span of one media file and writes
 DIR/<stem>.clip-START-END.srt/.txt instead.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, json, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 TIME = re.compile(r"-->")
@@ -69,7 +70,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--inventory")
     ap.add_argument("--prompt")
-    ap.add_argument("--scratch")
+    ap.add_argument("--scratch", default=os.environ.get("NOTES_SCRATCH"))
     ap.add_argument("--model", default="mlx-community/whisper-large-v3-turbo")
     ap.add_argument("--whisper")
     ap.add_argument("--clip")
@@ -84,8 +85,11 @@ def main():
     if missing:
         print("missing tools, install after asking the owner:\n  " + "\n  ".join(missing), file=sys.stderr)
         return 2
+    if not a.scratch:
+        print("no scratch folder: pass --scratch DIR or set NOTES_SCRATCH", file=sys.stderr)
+        return 2
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    scratch = Path(a.scratch) if a.scratch else Path(tempfile.mkdtemp(prefix="asr-"))
+    scratch = Path(a.scratch)
     scratch.mkdir(parents=True, exist_ok=True)
     files = list(a.media)
     if a.inventory:

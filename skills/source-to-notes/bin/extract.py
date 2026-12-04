@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Text out of documents.
 
-extract.py FILE OUT.txt [--lang zh|en]   .pdf (pdftotext), .docx/.doc/.rtf (textutil), .epub (zipfile)
+extract.py FILE OUT.txt [--lang zh|en]   .pdf (pdftotext), .docx/.doc/.rtf (textutil), .epub (zipfile),
+                                         .html/.htm (saved web page), .txt (copied as is)
 extract.py --garbled TEXTFILE [--lang zh|en]
 
+--lang is the source language (default zh); an English source needs --lang en.
 For a PDF each page is judged. Exit 4 and a 'garbled-pages' line when any page has no usable
-text layer; those pages need OCR (see references/documents.md). Exit 0 otherwise.
+text layer; those pages need OCR (see references/documents.md). Exit 2 when a tool is missing.
+Exit 0 otherwise.
 """
-import argparse, re, subprocess, sys, zipfile, posixpath
+import argparse, re, shutil, subprocess, sys, zipfile, posixpath
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
@@ -41,6 +44,19 @@ def judge(text, lang="zh"):
     return False, "ok"
 
 
+INSTALL = {"pdftotext": "brew install poppler", "pdftoppm": "brew install poppler",
+           "textutil": "macOS only (ships with the system)", "swiftc": "xcode-select --install"}
+
+
+def missing(*tools):
+    """Print the install lines for missing tools; True when any is missing."""
+    gone = [t for t in tools if not shutil.which(t)]
+    if gone:
+        print("missing tools, install after asking the owner:\n  " +
+              "\n  ".join(f"{t}: {INSTALL[t]}" for t in gone), file=sys.stderr)
+    return bool(gone)
+
+
 class Strip(HTMLParser):
     BLOCK = {"p", "div", "br", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "section"}
 
@@ -48,13 +64,13 @@ class Strip(HTMLParser):
         super().__init__(); self.out = []; self.skip = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
+        if tag in ("script", "style", "noscript", "template", "svg"):
             self.skip += 1
         if tag in self.BLOCK:
             self.out.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style"):
+        if tag in ("script", "style", "noscript", "template", "svg"):
             self.skip -= 1
         if tag in self.BLOCK:
             self.out.append("\n")
@@ -101,6 +117,8 @@ def main():
         ap.error("FILE and OUT required")
     ext = Path(a.file).suffix.lower()
     if ext == ".pdf":
+        if missing("pdftotext"):
+            return 2
         r = subprocess.run(["pdftotext", "-enc", "UTF-8", a.file, "-"], capture_output=True, timeout=600)
         if r.returncode != 0:
             print("pdftotext failed:", r.stderr.decode()[:200]); return 2
@@ -112,15 +130,23 @@ def main():
         print(f"{len(pages)} pages; garbled-pages: {','.join(map(str, bad)) if bad else 'none'}")
         if bad:
             print("ocr-needed")
+            missing("pdftoppm", "swiftc")
             return 4
         return 0
     if ext in (".docx", ".doc", ".rtf"):
+        if missing("textutil"):
+            return 2
         r = subprocess.run(["textutil", "-convert", "txt", "-stdout", a.file], capture_output=True, timeout=300)
         if r.returncode != 0:
             print("textutil failed"); return 2
         text = r.stdout.decode("utf-8", "replace")
     elif ext == ".epub":
         text = epub_text(a.file)
+    elif ext in (".html", ".htm"):
+        p = Strip(); p.feed(Path(a.file).read_text(encoding="utf-8", errors="replace"))
+        text = re.sub(r"\n\s*\n+", "\n", "".join(p.out)).strip() + "\n"
+    elif ext == ".txt":
+        text = Path(a.file).read_text(encoding="utf-8")
     else:
         print("unsupported type", ext); return 2
     Path(a.out).write_text(text, encoding="utf-8")

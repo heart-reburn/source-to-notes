@@ -83,4 +83,5 @@ if __name__ == "__main__":
     garbled = ["然后再看看别人对我们的看法会有什么影响，这一点同样值得想一想。", "最后总结一下，今天的内容就是这些，谢谢大家。"]
     pdf([(clean_a, False)], d / "clean.pdf")
     pdf([(clean_a, False), (garbled, True)], d / "mixed.pdf")
+    pdf([(["Today we talk about how people make their own choices, and why it matters.", "First we look at what a choice is. Then we look at what others think of it."], False)], d / "english.pdf")
     epub(d / "book.epub")

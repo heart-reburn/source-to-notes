@@ -5,7 +5,8 @@ split  RAW OUTDIR [--size N]      write OUTDIR/chunk-001.txt ... for the cheap m
 join   DIR OUT [--paragraphs]       (--paragraphs: blank line between chunks) use chunk-NNN.out.txt where it verifies, else the raw chunk
 verify RAW OUT                    equal after removing punctuation, whitespace and letter case, else exit 1
 density FILE... [--skip N] [--floor F]
-                                  sentence marks per Chinese character (per word when the body has no Chinese), whole body and last half
+                                  sentence marks per Chinese character (per word when the body has no Chinese), whole body and last half;
+                                  a .md file's leading frontmatter block is removed before the skip
 """
 import argparse, re, sys, unicodedata
 from pathlib import Path
@@ -85,11 +86,22 @@ def units(s):
     return n if n else len(re.findall(r"[A-Za-z0-9']+", s))
 
 
+def drop_fm(ls):
+    """Lines after a leading frontmatter block (same rule as check.py split_fm)."""
+    if ls and ls[0].strip() == "---":
+        for i in range(1, len(ls)):
+            if ls[i].strip() == "---":
+                return ls[i + 1:]
+    return ls
+
+
 def cmd_density(a):
     bad = 0
     for f in a.files:
-        skip = a.skip if a.skip is not None else (2 if f.endswith(".md") else 0)
-        body = "\n".join(Path(f).read_text(encoding="utf-8").split("\n")[skip:])
+        md = f.endswith(".md")
+        skip = a.skip if a.skip is not None else (2 if md else 0)
+        ls = Path(f).read_text(encoding="utf-8").split("\n")
+        body = "\n".join((drop_fm(ls) if md else ls)[skip:])
         n = units(body)
         if n == 0:
             print(f"{f}\tNO BODY (nothing to check)"); bad += 1; continue

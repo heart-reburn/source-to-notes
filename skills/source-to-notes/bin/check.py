@@ -3,12 +3,15 @@
 
 srt   [--stock FILE] [--media FILE_OR_DIR] [--floor CPM] [--fix-script OUT.json] FILE...
       Flags per file: loop, stock, thin, gap, script. Prints FILE<TAB>flag<TAB>detail.
-      Exit 0 when nothing is flagged, 1 otherwise.
+      Exit 0 when nothing is flagged, 1 otherwise; exit 2 when --media is given without ffmpeg
+      and ffprobe, or --fix-script without swift.
 vault --root DIR --new FILE... [--pattern REGEX] [--before-count N]
-      [--hold DIR --hold-before N]
-      Checks the title line, the provenance line, the file count and process wording.
+      [--hold DIR --hold-before N] [--frontmatter auto|forbid|require]
+      Checks the title line, the provenance line, the file count and process wording. Line 2
+      copies a sibling in the note's own course folder; a course with no other notes needs
+      --pattern or a '<x> · <y>' line.
 """
-import argparse, json, os, re, shutil, statistics, subprocess, sys, tempfile, unicodedata
+import argparse, json, os, re, shutil, statistics, subprocess, sys, unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -157,32 +160,34 @@ def check_file(path, stock, media_arg, thin_info):
                     flags.append(("gap", f"{a:.0f}s to {b:.0f}s without text" + ("" if media else " (no media to confirm)"), a, b))
         if media is not None:
             dur = probe_duration(media)
-            if dur and dur - last_end > 30 and has_speech(media, last_end, dur):
+            if dur is None:
+                flags.append(("gap", f"media length unreadable ({media}); truncated-tail check not run", None, None))
+            elif dur - last_end > 30 and has_speech(media, last_end, dur):
                 flags.append(("gap", f"text ends at {last_end:.0f}s, media runs to {dur:.0f}s (truncated tail)", last_end, dur))
     return segs, flags, media
 
 
 def hant_map(chars):
-    """ICU Hant-Hans through swift (opencc is not installed)."""
-    src = ('import Foundation\n'
-           'let d = FileHandle.standardInput.readDataToEndOfFile()\n'
-           'let s = String(data: d, encoding: .utf8) ?? ""\n'
-           'for l in s.split(separator: "\\n", omittingEmptySubsequences: false) {\n'
-           '  let t = String(l)\n'
-           '  print(t.applyingTransform(StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? t)\n'
-           '}\n')
-    with tempfile.TemporaryDirectory() as td:
-        f = Path(td) / "hant.swift"
-        f.write_text(src)
-        r = subprocess.run(["swift", str(f)], input="\n".join(chars) + "\n", capture_output=True,
-                           text=True, timeout=300)
+    """ICU Hant-Hans through swift and bin/hant.swift (opencc is not installed)."""
+    r = subprocess.run(["swift", str(HERE / "hant.swift")], input="\n".join(chars) + "\n",
+                       capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         raise RuntimeError("swift Hant-Hans failed: " + r.stderr[:300])
     out = r.stdout.split("\n")
     return {c: out[i] for i, c in enumerate(chars) if i < len(out) and out[i] != c}
 
 
+INSTALL = {"ffmpeg": "brew install ffmpeg", "ffprobe": "brew install ffmpeg (ffprobe ships with it)",
+           "swift": "xcode-select --install"}
+
+
 def cmd_srt(a):
+    need = (["ffmpeg", "ffprobe"] if a.media else []) + (["swift"] if a.fix_script else [])
+    gone = [t for t in need if not shutil.which(t)]
+    if gone:
+        print("missing tools, install after asking the owner:\n  " +
+              "\n  ".join(f"{t}: {INSTALL[t]}" for t in gone), file=sys.stderr)
+        return 2
     stock = load_stock(a.stock)
     thin_info, results = [], []
     for f in a.files:
@@ -224,7 +229,8 @@ def cmd_srt(a):
 
 DEFAULT_PROCESS = [r"\b\d{4}-\d{2}-\d{2}\b", r"\b\d{4}/\d{1,2}/\d{1,2}\b",
                    r"\bchecked\b", r"\bre-?ran\b", r"\bre-?run\b", r"\bverified\b",
-                   r"\bas of\b", r"\bsweep\b", r"\bscratch\b"]
+                   r"\bas of\b", r"\bsweep\b", r"\bscratch\b",
+                   r"已校对", r"已核对", r"已验证", r"已检查", r"重跑", r"重新跑", r"校对完"]
 
 
 # OCR provenance line: Chinese source or English source.
@@ -246,21 +252,34 @@ def split_fm(ls):
     return False, ls
 
 
+def course_dir(note):
+    """The note's course folder: the parent of a <lesson>/<lesson>.md folder, else the note's folder."""
+    d = note.resolve().parent
+    return d.parent if d.name == note.stem else d
+
+
 def cmd_vault(a):
     root = Path(a.root)
     problems = []
     new = [Path(x) for x in a.new]
     newset = {p.resolve() for p in new}
-    sib_shapes = set()
-    sib_fm = False
+    sib_fm = False   # frontmatter follows the whole area
     for p in root.rglob("*.md"):
-        if p.resolve() in newset:
-            continue
-        fm, ls = split_fm(p.read_text(encoding="utf-8").split("\n"))
-        sib_fm = sib_fm or fm
-        if len(ls) > 1:
-            sib_shapes.add(shape(ls[1]))
+        if p.resolve() not in newset:
+            sib_fm = sib_fm or split_fm(p.read_text(encoding="utf-8").split("\n"))[0]
+    shapes = {}      # line-2 patterns follow the note's own course
     for p in new:
+        d = course_dir(p)
+        if d not in shapes:
+            shapes[d] = set()
+            for q in d.rglob("*.md"):
+                if q.resolve() in newset:
+                    continue
+                ls = split_fm(q.read_text(encoding="utf-8").split("\n"))[1]
+                if len(ls) > 1:
+                    shapes[d].add(shape(ls[1]))
+    for p in new:
+        sib_shapes = shapes[course_dir(p)]
         has_fm, ls = split_fm(p.read_text(encoding="utf-8").split("\n"))
         if not ls or not re.match(r"^# \S", ls[0]):
             problems.append(f"{p}: line 1 is not '# <title>'")
@@ -272,6 +291,8 @@ def cmd_vault(a):
             pass
         elif sib_shapes and shape(l2) not in sib_shapes:
             problems.append(f"{p}: line 2 '{l2[:40]}' does not copy a sibling pattern")
+        elif not sib_shapes and not re.match(r"^\S.* · \S", l2.strip()):
+            problems.append(f"{p}: first note of its course: line 2 needs --pattern or '<x> · <y>'")
         if a.frontmatter == "forbid" or (a.frontmatter == "auto" and not sib_fm and has_fm):
             problems.append(f"{p}: frontmatter present")
         elif a.frontmatter == "require" and not has_fm:
